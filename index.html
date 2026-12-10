@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ski Lift Rescue</title>
+<meta name="claude:search" content="A child's drawing of a ski lift, skiers and a rescue helicopter, rebuilt as a 3D laser-cut wooden toy diorama. Orbit the diorama, watch the chairs swing on a sagging cable and skiers race the slopes. Game: the lift has stalled; fly the helicopter, lower the winch basket, pick up stranded skiers and bring them to the first-aid pad. Three.js with cable physics, pendulum chairs and a rope simulation.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&display=swap">
+<style>
+/* VOICE: cheerful, brave, a little urgent in the game.
+   IDEA: a wooden toy diorama with a working ski lift and rescue helicopter.
+   PICTURE: the diorama on a warm studio backdrop, slightly from above.
+   COLOUR and TYPE: birch #e9d3a8, sky blue #5f93d6, snow #f4f8ff, rescue red #e0483a, sun yellow #f6c94a; Fredoka throughout.
+   LAYOUT: canvas fills the screen; status pill top centre, controls bottom, title card centred. */
+:root{color-scheme:light;--ink:#2b2a3a;--birch:#f6ead2;--red:#e0483a}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:#e9e2d6;font:16px/1.45 Fredoka,system-ui,sans-serif;color:var(--ink)}
+canvas{display:block;touch-action:none}
+.tag{background:var(--birch);border:2px solid #8a6a40;border-radius:14px;box-shadow:0 4px 0 #8a6a4055}
+button{font:700 15px Fredoka,sans-serif;color:var(--ink);background:var(--birch);border:2px solid #8a6a40;border-radius:12px;min-height:44px;padding:4px 14px;cursor:pointer;box-shadow:0 3px 0 #8a6a4055;user-select:none;-webkit-user-select:none;touch-action:none}
+button:hover{background:#fff4dc}button:focus-visible{outline:3px solid #5f93d6;outline-offset:2px}button.on{background:var(--red);color:#fff;border-color:#a8302a}
+h1{font:700 clamp(36px,7vw,54px)/1.05 Fredoka,sans-serif;margin:0;color:#3d6fb8}
+#hud{position:fixed;top:12px;left:50%;transform:translateX(-50%);display:none;gap:18px;padding:6px 18px;font-weight:700;white-space:nowrap}
+#bar{position:fixed;left:12px;right:12px;bottom:12px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;pointer-events:none}#bar>*{pointer-events:auto}.grp{display:flex;gap:8px;flex-wrap:wrap}
+#winch{display:none}
+#card{position:fixed;inset:0;display:grid;place-items:center;padding:16px;pointer-events:none}
+#card .tag{pointer-events:auto;max-width:450px;width:100%;padding:20px 24px;text-align:center}
+#card p{margin:8px 0}.keys{font-size:15px;text-align:left;background:#5f93d618;border-radius:10px;padding:8px 14px}
+.row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:12px}
+#tip{position:fixed;top:12px;left:12px;padding:6px 14px;font-size:15px;max-width:300px}
+#msg{position:fixed;top:64px;left:50%;transform:translateX(-50%);padding:4px 14px;font-weight:700;display:none}
+#err{display:none;position:fixed;inset:0;place-items:center;text-align:center;padding:20px}
+@media(max-width:640px){#tip{display:none}}
+</style>
+</head>
+<body>
+<div id="tip" class="tag">Drag to turn the diorama. Tap a skier to make them jump, or tap the lift to start and stop it.</div>
+<div id="hud" class="tag"><span id="hRes">0 of 3 rescued</span><span id="hTime">90s</span><span id="hBest"></span></div>
+<div id="msg" class="tag"></div>
+<div id="card"><div class="tag">
+  <h1 id="cT">Ski Lift Rescue</h1>
+  <p id="cS">The ski lift has stalled and three skiers are stuck in the chairs. Fly the helicopter, lower the rescue basket onto each chair, then carry the skier to the first-aid pad.</p>
+  <div class="keys" id="cK">Arrow keys or WASD, or drag: fly<br>Hold Space or Lower: let the winch out<br>Hold Shift or Raise: winch back in<br>Keep clear of the lift cable</div>
+  <div class="row"><button class="on" id="bGo">Start rescue</button><button id="bLook">Explore the diorama</button></div>
+</div></div>
+<div id="bar"><div class="grp"><button id="bMode">Rescue game</button><button id="bReset">Reset</button></div>
+<div class="grp"><span class="grp" id="winch"><button id="bDown">Lower</button><button id="bUp">Raise</button></span><button id="bMute" aria-pressed="false">Sound on</button></div></div>
+<div id="err">This diorama needs WebGL, which this browser could not start.</div>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+import {Line2} from 'three/addons/lines/Line2.js';
+import {LineMaterial} from 'three/addons/lines/LineMaterial.js';
+import {LineGeometry} from 'three/addons/lines/LineGeometry.js';
+{
+const $=id=>document.getElementById(id);const R=Math.random;
+let renderer;try{renderer=new THREE.WebGLRenderer({antialias:true});}catch(e){$('err').style.display='grid';throw e;}
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.75));renderer.setSize(innerWidth,innerHeight);renderer.toneMapping=THREE.NeutralToneMapping;
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color('#e9e2d6');scene.environment=new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(),.04).texture;scene.environmentIntensity=.3;
+const camera=new THREE.PerspectiveCamera(36,innerWidth/innerHeight,.5,300);
+const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.enablePan=false;controls.minDistance=24;controls.maxDistance=80;controls.maxPolarAngle=1.5;controls.minAzimuthAngle=-1;controls.maxAzimuthAngle=1;
+function home(game=false){const d=Math.max(48,40/camera.aspect*1.35)*(game?1.08:1);camera.position.set(0,game?16:15,d);controls.target.set(1,game?12.5:11,0);controls.update();}
+function fit(){camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();}fit();home();
+scene.add(new THREE.HemisphereLight('#fff6e6','#8a6a48',1.0));
+const key=new THREE.DirectionalLight('#fff2dc',2.3);key.position.set(-14,30,24);key.castShadow=true;key.shadow.mapSize.set(2048,2048);Object.assign(key.shadow.camera,{left:-26,right:26,top:28,bottom:-8,near:5,far:90});key.shadow.radius=5;key.shadow.bias=-.0006;scene.add(key);
+const fill=new THREE.DirectionalLight('#dbe8ff',.5);fill.position.set(18,10,20);scene.add(fill);
+{const floor=new THREE.Mesh(new THREE.PlaneGeometry(300,300),new THREE.ShadowMaterial({opacity:.18}));floor.rotation.x=-Math.PI/2;floor.position.y=-1.01;floor.receiveShadow=true;scene.add(floor);}
+
+// ---------- wood kit ----------
+function grainTex(base,dark,seed=1){const c=document.createElement('canvas');c.width=c.height=512;const g=c.getContext('2d');g.fillStyle=base;g.fillRect(0,0,512,512);
+  for(let i=0;i<140;i++){const y=(i*37*seed)%512;g.strokeStyle=dark;g.globalAlpha=.05+R()*.12;g.lineWidth=1+R()*2.5;g.beginPath();for(let x=0;x<=512;x+=16){const yy=y+Math.sin(x*.012+i)*6+Math.sin(x*.05+i*3)*1.5;x?g.lineTo(x,yy):g.moveTo(x,yy);}g.stroke();}
+  g.globalAlpha=1;const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=8;return t;}
+const birch=grainTex('#ecd5ab','#a87a45');birch.repeat.set(.1,.1);
+const paintGrain=grainTex('#ffffff','#c8c0b0',3);paintGrain.repeat.set(.1,.1);const PAINTED=new Set(['#fbfbf6','#f6f6f0','#fff','#f6e6cc','#e0483a','#9ac8f0']);
+const mats={};function wood(color,rough=.75){return mats[color]||(mats[color]=new THREE.MeshStandardMaterial({color,map:PAINTED.has(color)?paintGrain:birch,roughness:PAINTED.has(color)?.55:rough}));}
+const edgeMat=new THREE.MeshStandardMaterial({color:'#e8cfa2',map:birch,roughness:.85});
+const lineMats=[];
+function outline(pts,parent,z,col='#2b2a3a',w=2){const g=new LineGeometry();g.setPositions(pts.flatMap(p=>[p.x,p.y,z]));const m=new LineMaterial({color:col,linewidth:w});m.resolution.set(innerWidth,innerHeight);lineMats.push(m);const l=new Line2(g,m);l.computeLineDistances();parent.add(l);return l;}
+function canvasTex(w,h,draw){const c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d');draw(g,w,h);const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=8;return t;}
+function cut(shape,color,{depth=.3,parent,x=0,y=0,z=0,tex=null,line=true,lc,lw}={}){
+  const geo=new THREE.ExtrudeGeometry(shape,{depth,bevelEnabled:true,bevelSize:.04,bevelThickness:.04,bevelSegments:2,curveSegments:24});
+  let front=wood(color);if(tex){geo.computeBoundingBox();const b=geo.boundingBox;const t=tex.clone();t.needsUpdate=true;t.repeat.set(1/(b.max.x-b.min.x),1/(b.max.y-b.min.y));t.offset.set(-b.min.x/(b.max.x-b.min.x),-b.min.y/(b.max.y-b.min.y));front=new THREE.MeshStandardMaterial({map:t,roughness:.8});}
+  const m=new THREE.Mesh(geo,[front,edgeMat]);m.castShadow=m.receiveShadow=true;const g=new THREE.Group();g.add(m);g.position.set(x,y,z);
+  if(line){const pts=shape.getPoints(24);pts.push(pts[0]);outline(pts,g,depth+.05,lc,lw);}if(parent)parent.add(g);return g;}
+const circ=(r,cx=0,cy=0)=>{const s=new THREE.Shape();s.absarc(cx,cy,r,0,Math.PI*2,false);return s;};
+const rect=(w,h,cx=0,cy=0,rr=0)=>{const s=new THREE.Shape();if(!rr){s.moveTo(cx-w/2,cy-h/2);s.lineTo(cx+w/2,cy-h/2);s.lineTo(cx+w/2,cy+h/2);s.lineTo(cx-w/2,cy+h/2);s.closePath();return s;}
+  const x=cx-w/2,y=cy-h/2;s.moveTo(x+rr,y);s.lineTo(x+w-rr,y);s.quadraticCurveTo(x+w,y,x+w,y+rr);s.lineTo(x+w,y+h-rr);s.quadraticCurveTo(x+w,y+h,x+w-rr,y+h);s.lineTo(x+rr,y+h);s.quadraticCurveTo(x,y+h,x,y+h-rr);s.lineTo(x,y+rr);s.quadraticCurveTo(x,y,x+rr,y);return s;};
+const poly=pts=>{const s=new THREE.Shape();pts.forEach((p,i)=>i?s.lineTo(...p):s.moveTo(...p));s.closePath();return s;};
+
+// ---------- the diorama ----------
+const D=new THREE.Group();scene.add(D);
+{const s=new THREE.Shape();for(let i=0;i<=64;i++){const a=i/64*Math.PI*2;const rx=20.5+Math.sin(a*3)*.6,rz=5.6+Math.sin(a*5+1)*.4;const x=Math.cos(a)*rx,z=Math.sin(a)*rz+1;i?s.lineTo(x,z):s.moveTo(x,z);}
+  const b=cut(s,'#d9b27a',{depth:1,line:false,parent:D});b.rotation.x=Math.PI/2;b.position.y=0;}
+// painted backboard
+const skyTex=canvasTex(1024,600,(g,w,h)=>{const gr=g.createLinearGradient(0,0,0,h);gr.addColorStop(0,'#3d78cc');gr.addColorStop(1,'#a8cdf0');g.fillStyle=gr;g.fillRect(0,0,w,h);
+  g.globalAlpha=.25;g.strokeStyle='#ffffff';for(let i=0;i<260;i++){g.lineWidth=2+R()*3;g.beginPath();const x=R()*w,y=R()*h;g.moveTo(x,y);g.lineTo(x+20+R()*40,y+R()*6-3);g.stroke();}g.globalAlpha=1;
+  g.strokeStyle='#fff';g.lineWidth=2.4;for(let i=0;i<70;i++){const x=R()*w,y=R()*h*.85,r=5+R()*6;for(let k=0;k<3;k++){const a=k/3*Math.PI;g.beginPath();g.moveTo(x-Math.cos(a)*r,y-Math.sin(a)*r);g.lineTo(x+Math.cos(a)*r,y+Math.sin(a)*r);g.stroke();}}});
+{const s=new THREE.Shape();s.moveTo(-17.5,0.5);s.lineTo(-17.5,16);s.bezierCurveTo(-16,20,-12,19.5,-9,20.5);s.bezierCurveTo(-4,22.5,2,20.8,7,22);s.bezierCurveTo(12,23.4,17,21.5,18.3,18);s.lineTo(18.3,.5);s.closePath();
+  cut(s,'#ffffff',{depth:.5,parent:D,z:-3.6,tex:skyTex,line:false});}
+// sun and clouds
+{const sun=new THREE.Group();sun.position.set(-13.2,18.4,-3);D.add(sun);const rays=[];for(let i=0;i<10;i++){const a=i/10*Math.PI*2;rays.push([Math.cos(a)*3,Math.sin(a)*3],[Math.cos(a+.314)*1.9,Math.sin(a+.314)*1.9]);}
+  cut(poly(rays),'#f6c94a',{parent:sun,depth:.25});cut(circ(1.9),'#f9d65a',{parent:sun,depth:.25,z:.25});sun.userData.spin=true;D.userData.sun=sun;
+  const cl=(x,y,s)=>{const sh=new THREE.Shape();sh.moveTo(-2.6*s,-.6*s);sh.bezierCurveTo(-3.4*s,.6*s,-1.6*s,1.4*s,-.8*s,.9*s);sh.bezierCurveTo(-.4*s,2*s,1.6*s,1.8*s,1.6*s,.8*s);sh.bezierCurveTo(3*s,1*s,3.4*s,-.6*s,2.4*s,-.6*s);sh.closePath();return cut(sh,'#fbfbf6',{parent:D,x,y,z:-3,depth:.25});};
+  D.userData.clouds=[cl(-12.5,13.6,1.1),cl(-1,19.4,1.5),cl(9,17,.9)];}
+// snow hills: profiles in x give their top edge
+const snowTex=canvasTex(1024,512,(g,w,h)=>{g.fillStyle='#f6f9ff';g.fillRect(0,0,w,h);g.globalAlpha=.4;for(let i=0;i<160;i++){g.strokeStyle=R()<.6?'#8fb4e8':'#c8dcf6';g.lineWidth=3+R()*6;g.beginPath();const x=R()*w,y=R()*h;g.moveTo(x,y);g.quadraticCurveTo(x+40,y+20*(R()-.5),x+90+R()*80,y+R()*20-10);g.stroke();}
+  g.globalAlpha=.9;g.strokeStyle='#4a7fd0';g.lineWidth=3;for(let i=0;i<18;i++){const x=R()*w,y=R()*h,r=9;for(let k=0;k<3;k++){const a=k/3*Math.PI;g.beginPath();g.moveTo(x-Math.cos(a)*r,y-Math.sin(a)*r);g.lineTo(x+Math.cos(a)*r,y+Math.sin(a)*r);g.stroke();}}});
+const P={back:x=>6.5+(x+15)/33*7.5+Math.sin(x*.4)*.9,mid:x=>3+(x+13)/29*7+Math.sin(x*.5+1)*.9,fl:x=>3.4+Math.sin(x*.35+.5)*.9,fr:x=>1.6+Math.max(0,x)/16*6.4+Math.sin(x*.6)*.4,low:x=>1.6+Math.sin(x*.5)*.4};
+function hill(f,x0,x1,z,depth=.5){const s=new THREE.Shape();s.moveTo(x0,.5);for(let i=0;i<=40;i++){const x=x0+i/40*(x1-x0);const taper=Math.min(1,(x-x0)/2.2,(x1-x)/2.2);s.lineTo(x,.5+(f(x)-.5)*Math.max(.15,Math.sqrt(Math.max(0,taper))));}s.lineTo(x1,.5);s.closePath();return cut(s,'#fff',{parent:D,z,depth,tex:snowTex,lc:'#3a4a6a',lw:1.6});}
+hill(P.back,-15,18.2,-2.2);hill(P.mid,-13,16,-.25);hill(P.fl,-15.5,5,2.2);hill(P.fr,-1,17,3.2);hill(P.low,-4,11,4.6,.4);
+// trees with stars
+for(const [x,z,s] of[[-16.2,2.6,1.2],[-14.2,3.2,1.05],[-12.4,3.8,.9]]){const t=new THREE.Group();t.position.set(x,.5,z);t.scale.setScalar(s);D.add(t);
+  cut(rect(.7,1.4,0,.7),'#b07a3c',{parent:t,depth:.4});cut(poly([[0,8.2],[-1.9,1.3],[1.9,1.3]]),'#f3ead6',{parent:t,depth:.35,z:.05});
+  const st=[];for(let i=0;i<10;i++){const a=Math.PI/2+i/10*Math.PI*2,r=i%2?.35:.8;st.push([Math.cos(a)*r,Math.sin(a)*r]);}cut(poly(st),'#2a55b0',{parent:t,depth:.2,y:8.4,z:.1});
+  for(let k=0;k<7;k++){const y=2+k*.85,w=1.6-k*.2;outline([new THREE.Vector3(0,y+.4,0),new THREE.Vector3(-w,y,0),new THREE.Vector3(0,y+.4,0),new THREE.Vector3(w,y,0)],t,.45,'#2e7a4a',2.2);}
+  outline([new THREE.Vector3(0,1.4,0),new THREE.Vector3(0,8,0)],t,.45,'#2e7a4a',2.4);}
+// first-aid pad on a post
+const PAD=new THREE.Vector3(-2.5,P.mid(-2.5)+1.6,1);
+{const g=new THREE.Group();g.position.set(PAD.x,0,1);D.add(g);cut(rect(.5,PAD.y-.5,0,(PAD.y-.5)/2+.5),'#c89a5a',{parent:g,depth:.4,z:-.2});
+  const top=cut(rect(3.2,.45,0,PAD.y-.2,.1),'#f6c94a',{parent:g,depth:1.2,z:-.6});
+  const flag=cut(rect(1.4,1,.9,PAD.y+2.2),'#fff',{parent:g,depth:.12,z:0});cut(rect(.32,.8,.9,PAD.y+2.2),'#e0483a',{parent:g,depth:.05,z:.18,line:false});cut(rect(.8,.32,.9,PAD.y+2.2),'#e0483a',{parent:g,depth:.05,z:.18,line:false});
+  cut(rect(.12,2.6,.15,PAD.y+1.3),'#8a6a40',{parent:g,depth:.12,line:false});}
+
+// ---------- stick figures ----------
+function stick(color='#e0483a',{skis=false,board=false,s=1}={}){const g=new THREE.Group();g.scale.setScalar(s);
+  cut(circ(.42,0,2.55),'#f6e6cc',{parent:g,depth:.12});const L=(pts,c='#2b2a3a',w=2.4)=>outline(pts.map(p=>new THREE.Vector3(p[0],p[1],0)),g,.08,c,w);
+  L([[-.15,2.6],[-.1,2.65]]);L([[.12,2.6],[.15,2.65]]);L([[-.15,2.38],[0,2.3],[.15,2.38]]);
+  cut(rect(.42,1.1,0,1.55,.12),color,{parent:g,depth:.14});
+  g.userData.armL=L([[-.15,1.95],[-.8,1.5]],'#2b2a3a',2.6);g.userData.armR=L([[.15,1.95],[.8,1.6]],'#2b2a3a',2.6);L([[-.1,1],[-.35,.1]],'#2b2a3a',2.6);L([[.1,1],[.35,.1]],'#2b2a3a',2.6);
+  if(skis)cut(rect(2,.14,0,.05,.06),'#3a6fd0',{parent:g,depth:.1});if(board)cut(rect(1.6,.22,0,.05,.1),'#3a6fd0',{parent:g,depth:.14});return g;}
+
+// ---------- cable, towers and chairs ----------
+const T1=new THREE.Vector3(-9,0,0),T2=new THREE.Vector3(8,0,0);T1.y=P.mid(T1.x)+11.5;T2.y=P.mid(T2.x)+10.5;
+const ZF=1,ZB=-.6;
+for(const t of[T1,T2]){const g=new THREE.Group();g.position.set(t.x,0,.2);D.add(g);const base=P.mid(t.x)-.6;cut(rect(.7,t.y-base,0,base+(t.y-base)/2),'#b8864a',{parent:g,depth:.5,z:-.25});
+  cut(rect(.6,.6,0,t.y+.05),'#8a6a40',{parent:g,depth:2.2,z:-1.1});
+  const sign=cut(rect(3,1.6,-1.5,t.y-3,.2),'#f3ead6',{parent:g,depth:.2,z:.3});sign.rotation.z=.12;}
+const cableMat=new THREE.MeshStandardMaterial({color:'#5a4a3a',roughness:.6});const cables=[null,null];
+const cars=[];
+function cableY(t,z,loadArr){const base=T1.y+(T2.y-T1.y)*t-1.1*4*t*(1-t);let y=base;for(const c of loadArr){if(c.zline!==z)continue;const tc=c.t;y-=c.w*(t<tc?t*(1-tc):tc*(1-t))*2.2;}return y;}
+function rebuildCable(){for(let k=0;k<2;k++){const z=k?ZB:ZF;const pts=[];for(let i=0;i<=40;i++){const t=i/40;pts.push(new THREE.Vector3(T1.x+(T2.x-T1.x)*t,cableY(t,z,cars),z));}
+  // short runs off both towers to the stations
+  pts.unshift(new THREE.Vector3(T1.x-6,T1.y-3.5,z));pts.push(new THREE.Vector3(T2.x+7,T2.y+2.2,z));
+  const geo=new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts,false,'catmullrom',.2),90,.07,6);if(cables[k]){cables[k].geometry.dispose();cables[k].geometry=geo;}else{cables[k]=new THREE.Mesh(geo,cableMat);cables[k].castShadow=true;D.add(cables[k]);}}}
+const winTex=canvasTex(256,200,(g,w,h)=>{g.fillStyle='#bfe0ff';g.fillRect(0,0,w,h);});
+function makeCar(kind){const g=new THREE.Group();D.add(g);const sw=new THREE.Group();g.add(sw);
+  cut(rect(.14,1.7,0,-.85),'#5a4a3a',{parent:sw,depth:.12,line:false,z:-.06});cut(rect(.7,.5,0,.05,.1),'#8a6a40',{parent:sw,depth:.4,z:-.2});
+  let seat;if(kind==='gondola'){cut(rect(3,2.6,0,-3,.7),'#f3ead6',{parent:sw,depth:.5,z:-.25});cut(rect(2.3,1.5,0,-2.7,.4),'#fff',{parent:sw,depth:.1,z:.3,tex:winTex});seat=new THREE.Vector3(0,-3.6,0);}
+  else{cut(rect(2.4,.3,0,-2.6,.1),'#f3ead6',{parent:sw,depth:.9,z:-.45});cut(rect(.25,1.6,1.05,-1.95),'#f3ead6',{parent:sw,depth:.2,z:-.45});cut(rect(2.2,.25,0,-1.75,.1),'#f3ead6',{parent:sw,depth:.2,z:-.45});seat=new THREE.Vector3(0,-2.45,.1);}
+  const c={g,sw,kind,t:0,zline:ZF,w:.3,th:0,om:0,riders:[],seat,u:0};cars.push(c);return c;}
+function addRider(c,color){const r=stick(color,{s:.6});if(c.kind==='gondola'){r.position.set(-.55+c.riders.length*1.1,-4.05,.42);}else{r.position.set(-.5+c.riders.length*1,-2.95,.5);}c.sw.add(r);c.riders.push(r);c.w=.3+c.riders.length*.45;return r;}
+const gond=makeCar('gondola');addRider(gond,'#3a6fd0');addRider(gond,'#3a6fd0');
+const chairs=[makeCar('chair'),makeCar('chair'),makeCar('chair'),makeCar('chair')];
+function layoutFree(){const all=[gond,...chairs];all.forEach((c,i)=>{c.u=i/all.length*2;c.om=0;c.th=0;});}layoutFree();
+let liftOn=true,liftSpeed=.05;
+
+// ---------- slope life ----------
+const slopers=[{f:stick('#e0483a',{skis:true,s:.9}),path:P.fr,z:3.65,x0:15.5,x1:1,sp:2.2},{f:stick('#f39a3c',{board:true,s:.95}),path:P.mid,z:.3,x0:14,x1:-11,sp:2.8},{f:stick('#2b2a3a',{skis:true,s:.75}),path:P.back,z:-1.7,x0:16,x1:-6,sp:1.6}];
+slopers.forEach((s,i)=>{D.add(s.f);s.x=s.x0-i*4;s.jump=0;s.jv=0;});
+const stretch=stick('#f3ead6',{s:1.15});stretch.position.set(-9.5,P.fl(-9.5)-.05,2.75);D.add(stretch);const tiny=stick('#f3ead6',{s:.8});tiny.position.set(-3.4,P.fl(-3.4)-.05,2.75);D.add(tiny);
+// the stretchy arm: an outline we can lengthen
+const armLine=outline([new THREE.Vector3(.2,1.95,0),new THREE.Vector3(1,1.9,0)],stretch,.12,'#2b2a3a',3);const armLine2=outline([new THREE.Vector3(.2,1.6,0),new THREE.Vector3(1,1.6,0)],stretch,.12,'#2b2a3a',3);
+const hand=cut(circ(.28),'#f6e6cc',{parent:stretch,depth:.12,z:.02});
+// snowfall
+const SN=600,snowPos=new Float32Array(SN*3);for(let i=0;i<SN;i++){snowPos[i*3]=(R()-.5)*38;snowPos[i*3+1]=R()*24;snowPos[i*3+2]=-3+R()*9;}
+const snowGeo=new THREE.BufferGeometry();snowGeo.setAttribute('position',new THREE.BufferAttribute(snowPos,3));
+const flake=canvasTex(64,64,(g)=>{g.strokeStyle='#fff';g.lineWidth=6;g.lineCap='round';for(let k=0;k<3;k++){const a=k/3*Math.PI;g.beginPath();g.moveTo(32-Math.cos(a)*24,32-Math.sin(a)*24);g.lineTo(32+Math.cos(a)*24,32+Math.sin(a)*24);g.stroke();}});
+const snow=new THREE.Points(snowGeo,new THREE.PointsMaterial({size:.45,map:flake,transparent:true,depthWrite:false,color:'#ffffff'}));D.add(snow);
+
+// ---------- helicopter ----------
+const heli=new THREE.Group();D.add(heli);const heliBody=new THREE.Group();heli.add(heliBody);
+{const b=new THREE.Shape();b.moveTo(-1.6,-.9);b.lineTo(1.2,-.9);b.bezierCurveTo(2.4,-.9,2.6,.9,1.2,1);b.lineTo(-1.2,1);b.bezierCurveTo(-1.8,1,-2,.4,-2.2,.2);b.lineTo(-5.2,.35);b.lineTo(-5.4,-.1);b.lineTo(-1.8,-.5);b.closePath();
+  cut(b,'#f6f6f0',{parent:heliBody,depth:1.2,z:-.6});cut(rect(.9,.8,.9,.25,.2),'#9ac8f0',{parent:heliBody,depth:.08,z:.62});cut(rect(.7,.6,-.4,.25,.1),'#9ac8f0',{parent:heliBody,depth:.08,z:.62});
+  cut(rect(.25,.8,-1.3,.1),'#e0483a',{parent:heliBody,depth:.06,z:.64,line:false});cut(rect(.8,.25,-1.3,.1),'#e0483a',{parent:heliBody,depth:.06,z:.64,line:false});
+  cut(rect(.3,.6,0,1.25),'#8a6a40',{parent:heliBody,depth:.3,z:-.15});cut(rect(3.6,.16,-.2,-1.35,.08),'#5a4a3a',{parent:heliBody,depth:.16,z:.4,line:false});cut(rect(3.6,.16,-.2,-1.35,.08),'#5a4a3a',{parent:heliBody,depth:.16,z:-.6,line:false});}
+const rotor=new THREE.Group();rotor.position.set(0,1.6,0);heliBody.add(rotor);for(let i=0;i<2;i++){const b=cut(rect(6.4,.22,0,0,.1),'#2b2a3a',{parent:rotor,depth:.08,line:false});b.rotation.x=-Math.PI/2;b.rotation.z=i*Math.PI/2;}
+const tailRotor=new THREE.Group();tailRotor.position.set(-5.2,.25,.25);heliBody.add(tailRotor);for(let i=0;i<2;i++){const b=cut(rect(1.6,.16,0,0,.06),'#2b2a3a',{parent:tailRotor,depth:.06,line:false});b.rotation.z=i*Math.PI/2;}
+const H={p:new THREE.Vector3(13,P.back(13)+8,ZF),v:new THREE.Vector3(),rope:2,bump:0};
+// winch rope (verlet) and rescue basket
+const RN=14;const rope=[];for(let i=0;i<RN;i++)rope.push({p:H.p.clone().add(new THREE.Vector3(0,-1-i*.15,0)),o:H.p.clone().add(new THREE.Vector3(0,-1-i*.15,0))});
+const ropeGeo=new LineGeometry();ropeGeo.setPositions(new Float32Array(RN*3));const ropeMat=new LineMaterial({color:'#5a4a3a',linewidth:3});ropeMat.resolution.set(innerWidth,innerHeight);lineMats.push(ropeMat);const ropeLine=new Line2(ropeGeo,ropeMat);ropeLine.frustumCulled=false;D.add(ropeLine);
+const pod=new THREE.Group();D.add(pod);{const s=new THREE.Shape();s.moveTo(0,.2);s.bezierCurveTo(1.1,.2,1.1,-1.8,0,-1.9);s.bezierCurveTo(-1.1,-1.8,-1.1,.2,0,.2);cut(s,'#f6c94a',{parent:pod,depth:.6,z:-.3});
+  for(let i=0;i<3;i++)outline([new THREE.Vector3(-.75,-.5-i*.35,0),new THREE.Vector3(.75,-.5-i*.35,0)],pod,.36,'#c8302a',2.4);cut(circ(.18,0,.45),'#5a4a3a',{parent:pod,depth:.2,line:false});}
+let podRider=null;
+
+// ---------- audio ----------
+let ac=null,master=null,muted=false,rotorG=null,windG=null;
+function audio(){if(ac){if(ac.state==='suspended')ac.resume();return;}try{ac=new (window.AudioContext||window.webkitAudioContext)();master=ac.createGain();master.gain.value=muted?0:.5;master.connect(ac.destination);
+  const b=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate),d=b.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=R()*2-1;
+  const mk=(type,f)=>{const s=ac.createBufferSource();s.buffer=b;s.loop=true;const fl=ac.createBiquadFilter();fl.type=type;fl.frequency.value=f;const g=ac.createGain();g.gain.value=0;s.connect(fl);fl.connect(g);g.connect(master);s.start();return g;};
+  rotorG=mk('lowpass',300);const lfo=ac.createOscillator(),lg=ac.createGain();lfo.frequency.value=14;lg.gain.value=.5;lfo.connect(lg);lg.connect(rotorG.gain);lfo.start();windG=mk('bandpass',500);windG.gain.value=.04;}catch(e){}}
+function tone(fr,dur=.25,vol=.15,type='triangle',when=0,slide=1){if(!ac)return;const t=ac.currentTime+when,o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.setValueAtTime(fr,t);if(slide!==1)o.frequency.exponentialRampToValueAtTime(fr*slide,t+dur);g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);o.connect(g);g.connect(master);o.start(t);o.stop(t+dur+.03);}
+$('bMute').onclick=()=>{muted=!muted;$('bMute').textContent=muted?'Sound off':'Sound on';$('bMute').setAttribute('aria-pressed',muted);if(master)master.gain.value=muted?0:.5;};
+
+// ---------- game ----------
+let mode='free',G=null,best=0;try{best=+localStorage.getItem('s007best')||0;}catch(e){}
+const stuckColors=['#e0483a','#f39a3c','#9a5ad0'];
+function say(t){$('msg').textContent=t;$('msg').style.display='block';clearTimeout(say.h);say.h=setTimeout(()=>$('msg').style.display='none',1800);}
+function hud(){$('hRes').textContent=`${G.saved} of 3 rescued`;$('hTime').textContent=Math.ceil(G.time)+'s';$('hBest').textContent=best?'best '+best:'';}
+function clearRiders(){chairs.forEach(c=>{c.riders.forEach(r=>c.sw.remove(r));c.riders.length=0;c.w=.3;});if(podRider){pod.remove(podRider);podRider=null;}D.children.filter(o=>o.userData.saved).forEach(o=>D.remove(o));}
+function startGame(){audio();mode='game';clearRiders();liftOn=false;
+  // stalled lift: three chairs on the front cable with skiers, gondola parked on the return cable
+  [.22,.5,.78].forEach((t,i)=>{const c=chairs[i];c.u=t;c.th=(R()-.5)*.4;c.om=0;addRider(c,stuckColors[i]);});chairs[3].u=1.64;gond.u=1.92;
+  G={time:90,saved:0,gust:0};H.p.set(14,P.back(14)+7,ZF);H.v.set(0,0,0);H.rope=2;resetRope();hud();
+  $('hud').style.display='flex';$('tip').style.display='none';$('winch').style.display='flex';$('bMode').textContent='Explore';$('card').style.display='none';controls.enabled=false;home(true);}
+function startFree(){mode='free';clearRiders();liftOn=true;layoutFree();$('hud').style.display='none';$('tip').style.display='';$('winch').style.display='none';$('bMode').textContent='Rescue game';$('card').style.display='none';controls.enabled=true;}
+function over(win){mode='over';let sc=0;if(win){sc=Math.ceil(G.time);if(sc>best){best=sc;try{localStorage.setItem('s007best',best);}catch(e){}}}
+  [0,4,7,12].forEach((n,i)=>tone((win?523:294)*2**(n/12),.4,.12,'triangle',i*.12));
+  $('cT').textContent=win?'Everyone is safe!':'Out of time';$('cS').textContent=win?`All three skiers rescued with ${sc} seconds to spare.`+(sc>=best?' That is a new best.':` Best so far: ${best} seconds left.`):`You rescued ${G.saved} of 3. Try lowering the basket just above each chair, then winch up.`;
+  $('cK').style.display='none';$('bGo').textContent='Try again';$('bLook').textContent='Explore the diorama';$('card').style.display='grid';$('winch').style.display='none';}
+$('bGo').onclick=startGame;$('bLook').onclick=()=>{audio();startFree();};$('bMode').onclick=()=>mode==='game'?startFree():startGame();
+$('bReset').onclick=()=>{if(mode==='game')startGame();else{home();layoutFree();liftOn=true;}};
+function resetRope(){const n=H.p.clone().add(new THREE.Vector3(0,-1.2,0));rope.forEach((q,i)=>{q.p.copy(n).y-=i*H.rope/(RN-1);q.o.copy(q.p);});}
+
+// ---------- input ----------
+const keys={};let winchDir=0;const ray=new THREE.Raycaster(),ndc=new THREE.Vector2(),flyPlane=new THREE.Plane(new THREE.Vector3(0,0,1),-ZF),hp=new THREE.Vector3();let flyTarget=null;
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;if(e.key===' '&&mode==='game')e.preventDefault();if(mode==='game'&&e.key.startsWith('Arrow'))e.preventDefault();});addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});
+let btnDir=0;const hold=(b,d)=>{b.addEventListener('pointerdown',e=>{e.preventDefault();audio();btnDir=d;});for(const ev of['pointerup','pointerleave','pointercancel'])b.addEventListener(ev,()=>btnDir=0);};hold($('bDown'),1);hold($('bUp'),-1);
+renderer.domElement.addEventListener('pointerdown',e=>{audio();ndc.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);ray.setFromCamera(ndc,camera);
+  if(mode==='game'){ray.ray.intersectPlane(flyPlane,hp);flyTarget=hp.clone();return;}
+  const hits=ray.intersectObjects([...slopers.map(s=>s.f),...cars.map(c=>c.g),stretch],true);if(!hits.length)return;let o=hits[0].object;
+  for(const s of slopers){let p=o;while(p&&p!==s.f)p=p.parent;if(p===s.f&&!s.jump){s.jump=1;s.jv=7;tone(660,.2,.12,'triangle',0,1.6);return;}}
+  {let p=o;while(p&&p!==stretch)p=p.parent;if(p===stretch){stretchBoost=1;tone(300,.5,.12,'sine',0,2.4);return;}}
+  liftOn=!liftOn;tone(liftOn?520:260,.15,.12,'square');});
+addEventListener('pointermove',e=>{if(mode==='game'&&flyTarget){ndc.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);ray.setFromCamera(ndc,camera);ray.ray.intersectPlane(flyPlane,hp);flyTarget.copy(hp);}});
+addEventListener('pointerup',()=>{flyTarget=null;});
+addEventListener('resize',()=>{fit();renderer.setSize(innerWidth,innerHeight);lineMats.forEach(m=>m.resolution.set(innerWidth,innerHeight));});
+let stretchBoost=0;
+
+// ---------- loop ----------
+const clock=new THREE.Clock();let T=0;const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;const tmp=new THREE.Vector3(),seatW=new THREE.Vector3();
+function carPlace(c,dt){let u=((c.u%2)+2)%2;const front=u<1;c.t=front?u:2-u;c.zline=front?ZF:ZB;const x=T1.x+(T2.x-T1.x)*c.t;const y=cableY(c.t,c.zline,cars);
+  const prevX=c.g.position.x;c.g.position.set(x,y,c.zline);const ax=dt>0?((x-prevX)/dt-(c.vx||0))/dt:0;c.vx=dt>0?(x-prevX)/dt:0;
+  // pendulum: gravity, the cable's acceleration, wind gusts and damping
+  const L=2.6,gust=(Math.sin(T*.7+c.t*5)*.6+(G&&mode==='game'?G.gust:0))*1.2;c.om+=(-(9.8/L)*Math.sin(c.th)-THREE.MathUtils.clamp(ax,-30,30)/L*Math.cos(c.th)*.3+gust*.4-c.om*.5)*dt;c.th+=c.om*dt;c.sw.rotation.z=c.th;}
+function frame(){const dt=Math.min(clock.getDelta(),.05);T+=dt;
+  // lift
+  if(liftOn&&mode!=='game')cars.forEach(c=>c.u+=liftSpeed*dt);cars.forEach(c=>carPlace(c,dt));rebuildCable();
+  // slopes
+  for(const s of slopers){s.x-=s.sp*dt*(reduce?.3:1);if(s.x<s.x1)s.x=s.x0;const y=s.path(s.x);if(s.jump){s.jv-=20*dt;s.jump+=s.jv*dt;if(s.jump<=0){s.jump=0;}}
+    s.f.position.set(s.x,y-.05+Math.max(0,s.jump),s.z);const sl=(s.path(s.x+.3)-s.path(s.x-.3))/.6;s.f.rotation.z=Math.atan(sl)*.8+(s.jump?Math.sin(T*12)*.2:0);}
+  const reach=1+(Math.sin(T*.8)*.5+.5)*3.6+stretchBoost*3;stretchBoost=Math.max(0,stretchBoost-dt*.6);
+  armLine.geometry.setPositions([.2,1.95,0,reach,1.95+Math.sin(T*3)*.05,0]);armLine2.geometry.setPositions([.2,1.65,0,reach,1.65,0]);hand.position.set(reach+.1,1.8,0);
+  tiny.userData.armL.rotation.z=Math.sin(T*6)*.3;
+  // snow and scenery
+  for(let i=0;i<SN;i++){snowPos[i*3+1]-=dt*(1.2+(i%5)*.2);snowPos[i*3]+=Math.sin(T+i)*dt*.3+(G&&mode==='game'?G.gust*dt:0);if(snowPos[i*3+1]<.5){snowPos[i*3+1]=24;snowPos[i*3]=(R()-.5)*38;}}snowGeo.attributes.position.needsUpdate=true;
+  D.userData.sun.rotation.z+=dt*.15;D.userData.clouds.forEach((c,i)=>c.position.x+=Math.sin(T*.2+i*2)*dt*.3);
+  // helicopter control
+  const ctl=new THREE.Vector2((keys.arrowright||keys.d?1:0)-(keys.arrowleft||keys.a?1:0),(keys.arrowup||keys.w?1:0)-(keys.arrowdown||keys.s?1:0));
+  if(mode==='game'){if(flyTarget){ctl.set(flyTarget.x-H.p.x,flyTarget.y-H.p.y);if(ctl.length()>1)ctl.normalize();}
+    winchDir=keys[' ']?1:(keys.shift||keys.r)?-1:btnDir;
+    G.gust=Math.sin(T*.37)*Math.sin(T*.13)*2.2;
+    H.v.x+=(ctl.x*8-H.v.x)*Math.min(1,dt*2.5)+G.gust*dt*.8;H.v.y+=(ctl.y*6-H.v.y)*Math.min(1,dt*2.5);H.rope=THREE.MathUtils.clamp(H.rope+winchDir*dt*4,1.2,14);
+    G.time-=dt;hud();if(G.time<=0)over(false);}
+  else{const tx=10+Math.sin(T*.25)*5,ty=P.back(tx)+6.5+Math.sin(T*.5);H.v.x+=((tx-H.p.x)*.8-H.v.x)*dt*2;H.v.y+=((ty-H.p.y)*.8-H.v.y)*dt*2;H.rope+=(3.2+Math.sin(T*.4)*1.5-H.rope)*dt;}
+  H.p.addScaledVector(H.v,dt);H.p.x=THREE.MathUtils.clamp(H.p.x,-16,17.5);H.p.y=THREE.MathUtils.clamp(H.p.y,Math.max(P.mid(H.p.x)+2.4,6),23);
+  // keep the helicopter clear of the cable
+  if(mode==='game'&&H.p.x>T1.x-.5&&H.p.x<T2.x+.5){const t=(H.p.x-T1.x)/(T2.x-T1.x),cy=cableY(THREE.MathUtils.clamp(t,0,1),ZF,cars);if(Math.abs(H.p.y+.3-cy)<1.4&&H.bump<=0){H.bump=1;H.v.y=H.p.y+.3>cy?7:-7;G.time-=3;say('Bump! Watch the cable. Minus 3 seconds');tone(140,.4,.25,'sawtooth',0,.5);}}
+  H.bump=Math.max(0,H.bump-dt*1.2);
+  heli.position.copy(H.p);heliBody.rotation.z=THREE.MathUtils.clamp(-H.v.x*.05,-.35,.35)+Math.sin(T*25)*.03*H.bump;heli.scale.x=H.v.x<-1?-1:H.v.x>1?1:heli.scale.x;
+  rotor.rotation.y+=dt*28;tailRotor.rotation.z+=dt*40;if(rotorG)rotorG.gain.setTargetAtTime(mode==='game'?.2:.06,ac.currentTime,.2);
+  // rope verlet
+  const seg=H.rope/(RN-1);rope[0].p.set(H.p.x,H.p.y-1.1,ZF);const gx=(G&&mode==='game'?G.gust:Math.sin(T*.6))*.6;
+  for(let i=1;i<RN;i++){const q=rope[i],vx=(q.p.x-q.o.x)*.985,vy=(q.p.y-q.o.y)*.985;q.o.copy(q.p);q.p.x+=vx+gx*dt*dt;q.p.y+=vy-9.8*dt*dt*(i===RN-1?1.6:1);q.p.z=ZF;}
+  for(let it=0;it<10;it++){for(let i=1;i<RN;i++){const a=rope[i-1].p,b=rope[i].p;tmp.copy(b).sub(a);const l=tmp.length()||1e-4,f=(l-seg)/l;if(i===1)b.addScaledVector(tmp,-f);else{a.addScaledVector(tmp,f*.5);b.addScaledVector(tmp,-f*.5);}}
+    const e=rope[RN-1].p,gy=Math.max(P.mid(e.x)+1.9,(Math.abs(e.x-PAD.x)<1.6?PAD.y+1.9:-99));if(e.y<gy)e.y=gy;}
+  const arr=ropeGeo.attributes.instanceStart.data.array;for(let i=0;i<RN-1;i++){arr.set([rope[i].p.x,rope[i].p.y,rope[i].p.z,rope[i+1].p.x,rope[i+1].p.y,rope[i+1].p.z],i*6);}ropeGeo.attributes.instanceStart.data.needsUpdate=true;
+  const end=rope[RN-1].p;pod.position.copy(end);pod.rotation.z=Math.atan2(end.x-rope[RN-2].p.x,rope[RN-2].p.y-end.y)*.8;
+  // rescue logic
+  if(mode==='game'){if(!podRider){for(const c of chairs){if(!c.riders.length)continue;c.sw.localToWorld(seatW.copy(c.seat));D.worldToLocal(seatW);
+        if(Math.abs(end.x-seatW.x)<1.3&&end.y-seatW.y>-.6&&end.y-seatW.y<2.4){const r=c.riders.pop();c.sw.remove(r);c.w=.3;podRider=r;r.position.set(0,-1.2,.4);r.rotation.set(0,0,0);pod.add(r);
+          [0,4,7].forEach((n,i)=>tone(660*2**(n/12),.18,.12,'triangle',i*.07));say('Got them! Fly to the first-aid pad');break;}}}
+    else if(Math.abs(end.x-PAD.x)<1.7&&Math.abs(end.y-(PAD.y+1.9))<.7){pod.remove(podRider);const s=podRider;podRider=null;s.scale.setScalar(.9);s.position.set(PAD.x-1+G.saved*.8,PAD.y+.05,1.3);s.userData.saved=true;D.add(s);G.saved++;G.time+=5;hud();
+      [0,4,7,12,16].forEach((n,i)=>tone(523*2**(n/12),.3,.12,'triangle',i*.08));say(G.saved<3?'Safe! Plus 5 seconds':'Everyone is safe!');if(G.saved>=3)over(true);}}
+  D.children.forEach(o=>{if(o.userData.saved&&o.userData.armL)o.userData.armR.rotation.z=Math.sin(T*8)*.4;});
+  controls.update();renderer.render(scene,camera);requestAnimationFrame(frame);}
+window.__s007={H,chairs,PAD,rope,get G(){return G;},get rider(){return podRider;},startGame,pod};
+frame();
+}
+</script>
+</body>
+</html>
